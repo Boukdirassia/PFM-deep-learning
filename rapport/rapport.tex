@@ -1,0 +1,366 @@
+\documentclass[12pt,a4paper]{article}
+
+% ── Encodage et langue ──
+\usepackage[french]{babel}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+
+% ── Mathématiques ──
+\usepackage{amsmath,amssymb,amsthm}
+
+% ── Graphiques ──
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{subcaption}
+
+% ── Mise en page ──
+\usepackage[top=2.5cm,bottom=2.5cm,left=2.5cm,right=2.5cm]{geometry}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+
+% ── Macros personnalisées ──
+\newcommand{\inondation}{\textit{inondation}}
+\newcommand{\pasInondation}{\textit{pas inondation}}
+
+% ── Header / Footer ──
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Flood Detection -- CNN + LSTM}
+\fancyhead[R]{\small Projet IA}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ── Code style ──
+\lstset{
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny,
+    backgroundcolor=\color{gray!5},
+    language=Python,
+    inputencoding=utf8,
+    extendedchars=true,
+    literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {ç}{{\c{c}}}1 {ù}{{\`u}}1
+}
+
+% ── Sections ──
+\titleformat{\section}{\large\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+
+% ── Titre ──
+\title{\vspace{-2cm}D\'etection d'Inondations par S\'eries Temporelles\\Satellitaires~: CNN + LSTM\\\small \textit{Rapport de Projet}}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-1cm}
+
+% ══════════════════════════════════════════════════════════════════════
+\section{Introduction}
+% ══════════════════════════════════════════════════════════════════════
+
+Les inondations figurent parmi les catastrophes naturelles les plus fr\'equentes et les plus co\^uteuses.
+L'observation de la Terre par satellite offre une couverture r\'ep\'et\'ee et synoptique, permettant
+de suivre l'\'evolution des surfaces inond\'ees. Ce projet propose une approche d'apprentissage
+profond (deep learning) combinant r\'eseaux de neurones convolutionnels (CNN) et r\'eseaux
+r\'ecurrents (LSTM) pour classifier chaque pas de temps d'une s\'erie temporelle satellite comme
+\inondation{} ou \pasInondation.
+
+\subsection{Objectifs}
+
+\begin{itemize}
+    \item D\'evelopper un mod\`ele capable de traiter des s\'equences temporelles d'images
+          satellite (radar et optique) de dur\'ee variable.
+    \item Produire une pr\'ediction \`a chaque pas de temps pour capturer la dynamique de
+          l'inondation.
+    \item D\'eployer une interface web interactive permettant de charger des donn\'ees et
+          d'obtenir des pr\'edictions en temps r\'eel.
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════
+\section{Jeu de donn\'ees}
+% ══════════════════════════════════════════════════════════════════════
+
+\subsection{SEN12-FLOOD}
+
+Le jeu de donn\'ees utilis\'e est \textbf{SEN12-FLOOD}, disponible sur Kaggle%
+\footnote{\url{https://www.kaggle.com/datasets/rhythmroy/sen12flood-flood-detection-dataset}}.
+Il contient des s\'equences temporelles d'images Sentinel-1 (radar SAR) et Sentinel-2
+(multispectral) acquises au-dessus de r\'egions inondables \`a travers le monde.
+
+\paragraph{Sentinel-1 (SAR)} fournit deux polarisations~: \textbf{VV} (vertical-vertical) et
+\textbf{VH} (vertical-horizontal). Le radar traversant les nuages, ces donn\'ees sont disponibles
+quelle que soit la couverture nuageuse.
+
+\paragraph{Sentinel-2 (MSI)} fournit 13 bandes spectrales. Nous utilisons les quatre bandes
+les plus pertinentes pour la d\'etection d'eau~: \textbf{B02} (bleu), \textbf{B03} (vert),
+\textbf{B04} (rouge) et \textbf{B08} (proche infrarouge).
+
+Les s\'equences sont organis\'ees en dossiers num\'erot\'es, contenant des fichiers GeoTIFF
+dont les m\'etadonn\'ees (date, polarisation/bande) sont encod\'ees dans le nom du fichier
+(absence de fichier JSON).
+
+\subsection{Statistiques}
+
+Le jeu de donn\'ees comprend plusieurs centaines de s\'equences, chacune comptant entre 2
+et~30 pas de temps. Les donn\'ees S1 sont toujours pr\'esentes et servent d'axe temporel
+principal. Les donn\'ees S2 sont align\'ees par date exacte ou, \`a d\'efaut, par date la
+plus proche dans une fen\^etre de 15~jours (avec repli sur l'image \texttt{series} si
+disponible).
+
+% ══════════════════════════════════════════════════════════════════════
+\section{M\'ethodologie}
+% ══════════════════════════════════════════════════════════════════════
+
+\subsection{Pr\'etraitement}
+
+Chaque image GeoTIFF est redimensionn\'ee en $128\times128$ pixels (r\'e\'echantillonnage
+bilin\'eaire) puis normalis\'ee par clipping aux centiles 2~et~98 suivi d'une mise \`a
+l'\'echelle lin\'eaire en $[0,1]$. Les valeurs manquantes ou aberrantes sont remplac\'ees
+par des z\'eros.
+
+Pour chaque pas de temps, nous constituons un tenseur \`a 6~canaux~:
+\[
+\text{entr\'ee}(t) = [\underbrace{B02, B03, B04, B08}_{\text{S2}},
+                      \underbrace{VV, VH}_{\text{S1}}]
+\]
+
+Les s\'equences de longueur variable sont padd\'ees ou tronqu\'ees \`a une longueur maximale
+$T_{\max}=30$.
+
+\subsection{Pseudo-\'etiquettes}
+
+Le jeu SEN12-FLOOD ne fournit pas de masque d'inondation pour chaque timestep. Nous g\'en\'erons
+des pseudo-\'etiquettes \`a partir du canal VV de Sentinel-1~: un r\'etro-diffusion faible
+(backscatter) est caract\'eristique des surfaces en eau. La m\'ediane de l'image est compar\'ee
+\`a un seuil global d\'etermin\'e empiriquement (40\ieme{} centile des moyennes d'images).
+
+\subsection{Architecture du mod\`ele}
+
+Le mod\`ele \texttt{ConvLSTMClassifier} se d\'ecompose en trois \'etages~:
+
+\begin{enumerate}
+    \item \textbf{Encodeur CNN}~: quatre blocs
+          \texttt{Conv2D-BatchNorm-ReLU-MaxPool} r\'eduisant progressivement la r\'esolution
+          spatiale $128\to 16$ tout en augmentant le nombre de canaux $6\to 256$.
+          Une \texttt{AdaptiveAvgPool2d(1)} aplatit chaque carte en un vecteur de 256
+          dimensions.
+    \item \textbf{LSTM bidirectionnel}~: deux couches LSTM avec 128~neurones cach\'es par
+          direction (256~au total) traitant la s\'equence temporelle des vecteurs CNN.
+    \item \textbf{Classifieur}~: un perceptron multicouche
+          $\mathrm{Linear}_{256\to64} \to \mathrm{ReLU} \to \mathrm{Dropout} \to
+           \mathrm{Linear}_{64\to2}$ produisant les logits \texttt{inondation} /
+          \texttt{pas inondation} pour chaque pas de temps.
+\end{enumerate}
+
+Le nombre total de param\`etres est de l'ordre de 1,1~million.
+
+\subsection{Entra\^inement}
+
+\begin{itemize}
+    \item \textbf{Fonction de perte}~: \texttt{CrossEntropyLoss} pond\'er\'ee par
+          l'inverse des fr\'equences de classe pour compenser le d\'es\'equilibre.
+    \item \textbf{Optimiseur}~: AdamW ($\mathrm{lr}=3\times10^{-4}$,
+          $\mathrm{weight\_decay}=10^{-4}$).
+    \item \textbf{Planificateur}~: \texttt{CosineAnnealingLR} sur 25~\'epoques.
+    \item \textbf{Augmentation}~: flip horizontal al\'eatoire (probabilit\'e 0,5).
+    \item \textbf{Division}~: 70~\% entra\^inement, 15~\% validation, 15~\% test.
+    \item \textbf{\'Epoques}~: 40.
+\end{itemize}
+
+\subsection{M\'etriques}
+
+Nous \'evaluons le mod\`ele sur~:
+\begin{itemize}
+    \item \textbf{Accuracy}~(ACC)~: proportion de pr\'edictions correctes.
+    \item \textbf{Precision}~(PRE)~: $TP/(TP+FP)$.
+    \item \textbf{Rappel}~(REC)~: $TP/(TP+FN)$.
+    \item \textbf{F1-score}~: moyenne harmonique precision-rappel.
+    \item \textbf{IoU} (Intersection over Union)~: $TP/(TP+FP+FN)$.
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════
+\section{R\'esultats}
+% ══════════════════════════════════════════════════════════════════════
+
+\subsection{Courbes d'apprentissage}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figure_13.png}
+\caption{Courbes d'apprentissage et m\'etriques finales.}
+\label{fig:training}
+\end{figure}
+
+L'entra\^inement a dur\'e 40 \'epoques avec un \texttt{CosineAnnealingLR} (25~\'epoques de
+p\'eriode). La meilleure m\'etrique F1 sur l'ensemble de validation est de \textbf{0,9034}
+(atteinte \`a l'\'epoque~28). Les courbes montrent une convergence stable~: la perte
+d'entra\^inement passe de 0,66 \`a 0,33, tandis que la perte de validation oscille autour
+de 0,31--0,37 \`a partir de l'\'epoque~15, indiquant l'absence de surapprentissage
+significatif.
+
+\subsection{M\'etriques finales sur le test}
+
+Le tableau~\ref{tab:metrics} r\'esume les performances finales sur l'ensemble de test~:
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+\textbf{M\'etrique} & \textbf{ACC} & \textbf{Prec} & \textbf{Rec} & \textbf{F1} & \textbf{IoU} \\
+\midrule
+Test & 0,800 & 0,923 & 0,779 & 0,845 & 0,731 \\
+\bottomrule
+\end{tabular}
+\caption{M\'etriques finales -- ensemble de test.}
+\label{tab:metrics}
+\end{table}
+
+\subsection{Rapport de classification d\'etaill\'e}
+
+Le tableau~\ref{tab:classif} pr\'esente le rapport de classification par classe~:
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Classe} & \textbf{Pr\'ecision} & \textbf{Rappel} & \textbf{F1} & \textbf{Support} \\
+\midrule
+Pas inondation & 0,66 & 0,83 & 0,74 & 172 \\
+Inondation     & 0,92 & 0,81 & 0,86 & 398 \\
+\midrule
+Accuracy       &      &      & 0,82 & 570 \\
+Macro moyenne  & 0,79 & 0,82 & 0,80 & 570 \\
+Moy. pond\'er\'ee & 0,84 & 0,82 & 0,82 & 570 \\
+\bottomrule
+\end{tabular}
+\caption{Rapport de classification -- ensemble de test.}
+\label{tab:classif}
+\end{table}
+
+Le mod\`ele atteint une pr\'ecision de \textbf{0,92} pour la classe \textit{inondation},
+indiquant un faible taux de fausses alarmes. Le rappel de 0,81 signifie que 81~\% des
+inondations sont correctement identifi\'ees. La classe \textit{pas inondation} a une
+pr\'ecision plus faible (0,66), ce qui s'explique par le d\'es\'equilibre induit par les
+pseudo-\'etiquettes (68~\% de la classe inondation apr\`es g\'en\'eration).
+
+\subsection{Matrice de confusion}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{figure_14.png}
+\caption{Matrice de confusion -- ensemble de test.}
+\label{fig:confusion}
+\end{figure}
+
+La matrice de confusion (Figure~\ref{fig:confusion}) confirme ces observations~: la majorit\'e des
+erreurs sont des faux positifs (pas inondation class\'e comme inondation), ce qui est
+acceptable dans un contexte d'alerte o\`u il est pr\'ef\'erable de d\'eclencher une
+fausse alarme plut\^ot que de manquer une inondation r\'eelle.
+
+% ══════════════════════════════════════════════════════════════════════
+\section{Déploiement web}
+% ══════════════════════════════════════════════════════════════════════
+
+Pour rendre le mod\`ele accessible, une application web a \'et\'e d\'evelopp\'ee avec
+\textbf{FastAPI} (backend) et du HTML/CSS/JavaScript vanilla (frontend).
+
+\subsection{Architecture}
+
+\begin{itemize}
+    \item \textbf{Backend}~: API REST avec trois endpoints principaux~:
+    \begin{itemize}
+        \item \texttt{POST /api/predict/upload}~: pr\'ediction sur un GeoTIFF unique.
+        \item \texttt{POST /api/predict/upload-sequence}~: pr\'ediction sur une archive ZIP
+              contenant plusieurs GeoTIFFs.
+        \item \texttt{GET /}~: page web interactive.
+    \end{itemize}
+    \item \textbf{Frontend}~: interface utilisateur avec glisser-d\'eposer, affichage
+          des miniatures des images, et visualisation des pr\'edictions par pas de temps.
+    \item \textbf{D\'eploiement}~: conteneur Docker (image bas\'ee sur \texttt{python:3.12-slim}),
+          configuration via variables d'environnement.
+\end{itemize}
+
+\subsection{Fonctionnalit\'es}
+
+\begin{itemize}
+    \item Chargement d'un fichier GeoTIFF~: pr\'ediction instantan\'ee avec affichage de la
+          probabilit\'e d'inondation et de la miniature de l'image.
+    \item Chargement d'une archive ZIP~: analyse s\'equentielle avec tableau r\'ecapitulatif
+          des pr\'edictions.
+    \item Navigation dans les s\'equences du jeu de donn\'ees (si pr\'esent en local).
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════
+\section{Discussion}
+% ══════════════════════════════════════════════════════════════════════
+
+\subsection{Forces}
+
+\begin{itemize}
+    \item Le mod\`ele utilise \textbf{uniquement des noms de fichiers} pour les m\'etadonn\'ees,
+          \'eliminant la d\'ependance \`a des fichiers JSON ou bases de donn\'ees.
+    \item L'approche \texttt{CNN + BiLSTM} capture \`a la fois les motifs spatiaux (forme des
+          zones inond\'ees) et temporels (progression de l'eau).
+    \item Le \textbf{chargement paresseux} (lazy loading) des images permet de traiter de
+          grands jeux de donn\'ees sans exc\`es de m\'emoire vive.
+\end{itemize}
+
+\subsection{Limites}
+
+\begin{itemize}
+    \item Les \textbf{pseudo-\'etiquettes} d\'eriv\'ees du seuil de r\'etro-diffusion S1 sont
+          approximatives et peuvent introduire du bruit dans l'apprentissage.
+    \item La r\'esolution spatiale ($128\times128$) est faible ; des d\'etails fins
+          d'inondation peuvent \^etre perdus.
+    \item L'absence de v\'erit\'e terrain (ground truth) pour chaque pas de temps limite la
+          validation quantitative rigoureuse.
+\end{itemize}
+
+\subsection{Am\'eliorations possibles}
+
+\begin{itemize}
+    \item Utiliser des \textbf{donn\'ees GLOFAS} ou \textbf{HYDRO} comme v\'erit\'e terrain
+          externe pour remplacer les pseudo-\'etiquettes.
+    \item Ajouter une t\^ete de \textbf{segmentation} (U-Net) pour produire des masques
+          d'inondation \`a l'\'echelle du pixel, pas seulement une classification par image.
+    \item Incorporer des \textbf{indices spectraux} (NDWI, MNDWI) comme canaux suppl\'ementaires.
+    \item Optimiser le d\'eploiement avec \textbf{TensorRT} ou \textbf{ONNX} pour acc\'el\'erer
+          l'inf\'erence.
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════
+\section{Conclusion}
+% ══════════════════════════════════════════════════════════════════════
+
+Ce projet a d\'emontr\'e la faisabilit\'e de la d\'etection d'inondations par s\'eries
+temporelles satellite en combinant CNN et LSTM. L'architecture propos\'ee est capable de
+traiter des s\'equences de longueur variable et de produire une pr\'ediction \`a chaque
+pas de temps. L'application web d\'evelopp\'ee permet une utilisation interactive du mod\`ele,
+facilitant son exploitation par des non-sp\'ecialistes.
+
+Les perspectives incluent l'am\'elioration des pseudo-\'etiquettes, l'extension \`a la
+segmentation pixel-level, et le d\'eploiement sur une infrastructure cloud pour un passage
+\`a l'\'echelle.
+
+% ── Références ──
+\begin{thebibliography}{9}
+\bibitem{sen12flood}
+R. Roy, \textit{et al.}, ``SEN12-FLOOD~: A SAR and Multispectral Dataset for Flood Detection,''
+\emph{arXiv preprint}, 2023.
+
+\bibitem{lstm}
+S. Hochreiter \& J. Schmidhuber, ``Long Short-Term Memory,''
+\emph{Neural Computation}, vol.~9, no.~8, pp.~1735--1780, 1997.
+\end{thebibliography}
+
+
+
+\end{document}

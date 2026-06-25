@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flood Detection</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f7fa; color: #1a1a2e; }
+  .container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  header { display: flex; align-items: center; gap: 16px; margin-bottom: 32px; }
+  header h1 { font-size: 24px; font-weight: 700; }
+  header .badge { background: #0f3460; color: #fff; padding: 4px 12px; border-radius: 12px; font-size: 12px; }
+  .status { display: flex; gap: 16px; margin-bottom: 24px; }
+  .status-card { background: #fff; border-radius: 12px; padding: 16px 20px; flex: 1; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .status-card .label { font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: .5px; }
+  .status-card .value { font-size: 28px; font-weight: 700; margin-top: 4px; }
+  .status-card .value.green { color: #2ecc71; }
+  .status-card .value.red { color: #e74c3c; }
+  .card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .card h2 { font-size: 16px; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #eee; font-size: 14px; }
+  th { color: #888; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+  tr:hover { background: #f8f9fa; }
+  tr.selected { background: #e8f0fe; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 8px; border: none; font-size: 14px; cursor: pointer; transition: all .15s; }
+  .btn-primary { background: #0f3460; color: #fff; }
+  .btn-primary:hover { background: #1a4a7a; }
+  .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-outline { background: transparent; border: 1px solid #ddd; color: #333; }
+  .btn-outline:hover { background: #f0f0f0; }
+  .btn-sm { padding: 4px 10px; font-size: 12px; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+  .tag-flood { background: #fde8e8; color: #c0392b; }
+  .tag-safe { background: #e8f8e8; color: #27ae60; }
+  .progress-wrap { display: flex; align-items: center; gap: 8px; }
+  .progress-bar { flex: 1; height: 6px; background: #eee; border-radius: 3px; overflow: hidden; }
+  .progress-bar .fill { height: 100%; border-radius: 3px; transition: width .3s; }
+  .progress-bar .fill.flood { background: #e74c3c; }
+  .progress-bar .fill.safe { background: #2ecc71; }
+  #predictions { display: none; }
+  #predictions.visible { display: block; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .upload-zone { border: 2px dashed #ccc; border-radius: 12px; padding: 32px; text-align: center; cursor: pointer; transition: all .2s; }
+  .upload-zone:hover, .upload-zone.dragover { border-color: #0f3460; background: #f0f4ff; }
+  .upload-zone p { color: #888; margin-top: 8px; }
+  .result-box { margin-top: 12px; padding: 16px; border-radius: 8px; }
+  .result-box.flood { background: #fde8e8; border: 1px solid #f5c6cb; }
+  .result-box.safe { background: #e8f8e8; border: 1px solid #c3e6cb; }
+  .result-box .big { font-size: 32px; font-weight: 700; }
+  .result-box .sub { font-size: 14px; color: #666; margin-top: 4px; }
+  @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
+  .loading { opacity: .6; pointer-events: none; }
+  .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid #ccc; border-top-color: #0f3460; border-radius: 50%; animation: spin .6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .tabs { display: flex; gap: 4px; margin-bottom: 16px; }
+  .tab { padding: 8px 16px; border-radius: 8px 8px 0 0; border: none; background: #eee; cursor: pointer; font-size: 14px; }
+  .tab.active { background: #fff; font-weight: 600; }
+  .tab-content { display: none; }
+  .tab-content.active { display: block; }
+  #upload-result { margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>&#x1F30A; Flood Detection</h1>
+    <span class="badge">CNN + LSTM</span>
+  </header>
+
+  <div class="status" id="status"></div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="browse">Browse Sequences</button>
+    <button class="tab" data-tab="upload">Upload & Predict</button>
+  </div>
+
+  <!-- Browse tab -->
+  <div class="tab-content active" id="tab-browse">
+    <div class="card">
+      <h2>Sequences</h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>ID</th><th>Timesteps</th><th>Dates</th><th></th></tr></thead>
+          <tbody id="seq-table"></tbody>
+        </table>
+      </div>
+      <div id="empty-msg" style="text-align:center;padding:32px;color:#888;display:none">
+        No dataset found. Set <code>FLOOD_DATA_ROOT</code> to the SEN12-FLOOD directory.
+      </div>
+    </div>
+
+    <div id="predictions">
+      <div class="card">
+        <h2>Predictions: <span id="pred-title"></span></h2>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Timestep</th><th>Date</th><th>Prediction</th><th>Confidence</th></tr></thead>
+            <tbody id="pred-table"></tbody>
+          </table>
+        </div>
+        <div style="margin-top:16px">
+          <span class="tag" style="background:#fde8e8;color:#c0392b;margin-right:8px" id="flood-count">0 flood</span>
+          <span class="tag" style="background:#e8f8e8;color:#27ae60" id="safe-count">0 safe</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Upload tab -->
+  <div class="tab-content" id="tab-upload">
+    <div class="grid">
+      <div class="card">
+        <h2>Single GeoTIFF</h2>
+        <div class="upload-zone" id="single-zone" onclick="document.getElementById('single-input').click()">
+          <div style="font-size:40px;margin-bottom:8px">&#x1F4C1;</div>
+          <p>Click or drop a .tif / .tiff file</p>
+        </div>
+        <input type="file" id="single-input" accept=".tif,.tiff" style="display:none">
+        <div id="single-result"></div>
+      </div>
+      <div class="card">
+        <h2>Sequence (ZIP of GeoTIFFs)</h2>
+        <div class="upload-zone" id="zip-zone" onclick="document.getElementById('zip-input').click()">
+          <div style="font-size:40px;margin-bottom:8px">&#x1F4E6;</div>
+          <p>Click or drop a .zip file</p>
+        </div>
+        <input type="file" id="zip-input" accept=".zip" style="display:none">
+        <div id="zip-result"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '';
+
+// ─── Tab switching ───
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+  });
+});
+
+// ─── Status ───
+async function loadStatus() {
+  try {
+    const r = await fetch(API + '/health');
+    const d = await r.json();
+    document.getElementById('status').innerHTML = `
+      <div class="status-card">
+        <div class="label">Model</div>
+        <div class="value ${d.model_loaded ? 'green' : 'red'}">${d.model_loaded ? 'Loaded' : 'Not loaded'}</div>
+      </div>
+      <div class="status-card">
+        <div class="label">Device</div>
+        <div class="value">${d.device}</div>
+      </div>
+      <div class="status-card">
+        <div class="label">Sequences</div>
+        <div class="value">${d.sequences_found}</div>
+      </div>
+    `;
+  } catch(e) {
+    document.getElementById('status').innerHTML = `<div class="status-card"><div class="value red">Could not connect</div></div>`;
+  }
+}
+
+// ─── Load sequences ───
+let sequences = [];
+async function loadSequences() {
+  try {
+    const r = await fetch(API + '/api/sequences');
+    sequences = await r.json();
+  } catch(e) { sequences = []; }
+  const tbody = document.getElementById('seq-table');
+  const empty = document.getElementById('empty-msg');
+  tbody.innerHTML = '';
+  if (!sequences.length) {
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+  sequences.forEach(s => {
+    const tr = document.createElement('tr');
+    tr.style.cursor = 'pointer';
+    tr.innerHTML = `
+      <td><strong>${s.id}</strong></td>
+      <td>${s.timesteps}</td>
+      <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.dates.join(', ')}</td>
+      <td><button class="btn btn-primary btn-sm predict-btn" data-id="${s.id}">Predict</button></td>
+    `;
+    tr.querySelector('.predict-btn').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await predictSequence(s.id);
+    });
+    tbody.appendChild(tr);
+  });
+}
+
+// ─── Predict sequence ───
+async function predictSequence(id) {
+  const div = document.getElementById('predictions');
+  const title = document.getElementById('pred-title');
+  const tbody = document.getElementById('pred-table');
+  title.textContent = id;
+  tbody.innerHTML = '<tr><td colspan="4"><div class="spinner" style="margin:16px auto"></div></td></tr>';
+  div.classList.add('visible');
+
+  try {
+    const r = await fetch(API + '/api/predict/' + id);
+    const d = await r.json();
+    tbody.innerHTML = '';
+    let floodCount = 0, safeCount = 0;
+    d.predictions.forEach((p, i) => {
+      const tr = document.createElement('tr');
+      const isFlood = p.flood;
+      if (isFlood) floodCount++; else safeCount++;
+      tr.innerHTML = `
+        <td>${i + 1}</td>
+        <td>${p.date}</td>
+        <td><span class="tag ${isFlood ? 'tag-flood' : 'tag-safe'}">${isFlood ? 'Flood' : 'Safe'}</span></td>
+        <td>
+          <div class="progress-wrap">
+            <span style="font-size:12px;min-width:36px">${(p.confidence * 100).toFixed(0)}%</span>
+            <div class="progress-bar"><div class="fill ${isFlood ? 'flood' : 'safe'}" style="width:${(p.confidence * 100).toFixed(0)}%"></div></div>
+          </div>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+    document.getElementById('flood-count').textContent = floodCount + ' flood';
+    document.getElementById('safe-count').textContent = safeCount + ' safe';
+  } catch(e) {
+    tbody.innerHTML = '<tr><td colspan="4" style="color:#e74c3c">Error: ' + e.message + '</td></tr>';
+  }
+}
+
+// ─── Upload single ───
+const singleInput = document.getElementById('single-input');
+const singleZone = document.getElementById('single-zone');
+singleInput.addEventListener('change', async () => {
+  const file = singleInput.files[0];
+  if (!file) return;
+  await uploadSingle(file);
+});
+singleZone.addEventListener('dragover', e => { e.preventDefault(); singleZone.classList.add('dragover'); });
+singleZone.addEventListener('dragleave', () => singleZone.classList.remove('dragover'));
+singleZone.addEventListener('drop', async e => {
+  e.preventDefault();
+  singleZone.classList.remove('dragover');
+  const file = e.dataTransfer.files[0];
+  if (file) await uploadSingle(file);
+});
+
+async function uploadSingle(file) {
+  const div = document.getElementById('single-result');
+  div.innerHTML = '<div class="spinner"></div>';
+  const form = new FormData();
+  form.append('file', file);
+  try {
+    const r = await fetch(API + '/api/predict/upload', { method: 'POST', body: form });
+    const d = await r.json();
+    const isFlood = d.flood;
+    div.innerHTML = `
+      <div style="display:flex;gap:16px;align-items:start">
+        <div>
+          <div class="result-box ${isFlood ? 'flood' : 'safe'}">
+            <div class="big">${isFlood ? '&#x26A0; Flood Detected' : '&#x2705; No Flood'}</div>
+            <div class="sub">Flood probability: ${(d.flood_probability * 100).toFixed(1)}%</div>
+          </div>
+        </div>
+        ${d.preview ? `<img src="data:image/png;base64,${d.preview}" alt="preview" style="border-radius:8px;max-width:200px;border:1px solid #ddd">` : ''}
+      </div>
+    `;
+  } catch(e) {
+    div.innerHTML = `<div class="result-box flood"><div class="big">Error</div><div class="sub">${e.message}</div></div>`;
+  }
+}
+
+// ─── Upload zip ───
+const zipInput = document.getElementById('zip-input');
+const zipZone = document.getElementById('zip-zone');
+zipInput.addEventListener('change', async () => {
+  const file = zipInput.files[0];
+  if (!file) return;
+  await uploadZip(file);
+});
+zipZone.addEventListener('dragover', e => { e.preventDefault(); zipZone.classList.add('dragover'); });
+zipZone.addEventListener('dragleave', () => zipZone.classList.remove('dragover'));
+zipZone.addEventListener('drop', async e => {
+  e.preventDefault();
+  zipZone.classList.remove('dragover');
+  const file = e.dataTransfer.files[0];
+  if (file) await uploadZip(file);
+});
+
+async function uploadZip(file) {
+  const div = document.getElementById('zip-result');
+  div.innerHTML = '<div class="spinner"></div>';
+  const form = new FormData();
+  form.append('file', file);
+  try {
+    const r = await fetch(API + '/api/predict/upload-sequence', { method: 'POST', body: form });
+    const d = await r.json();
+    let html = '<table><thead><tr><th>#</th><th>File</th><th>Prediction</th><th>Confidence</th></tr></thead><tbody>';
+    let floodCount = 0, safeCount = 0;
+    d.predictions.forEach((p, i) => {
+      if (p.flood) floodCount++; else safeCount++;
+      html += `<tr>
+        <td>${i + 1}</td>
+        <td>${p.preview ? `<img src="data:image/png;base64,${p.preview}" style="width:48px;height:48px;border-radius:4px;object-fit:cover;border:1px solid #ddd;vertical-align:middle;margin-right:8px">` : ''}${p.file || 'frame_' + i + '.tif'}</td>
+        <td><span class="tag ${p.flood ? 'tag-flood' : 'tag-safe'}">${p.flood ? 'Flood' : 'Safe'}</span></td>
+        <td>${(p.confidence * 100).toFixed(1)}%</td>
+      </tr>`;
+    });
+    html += '</tbody></table>';
+    html += `<div style="margin-top:12px">
+      <span class="tag" style="background:#fde8e8;color:#c0392b;margin-right:8px">${floodCount} flood</span>
+      <span class="tag" style="background:#e8f8e8;color:#27ae60">${safeCount} safe</span>
+    </div>`;
+    div.innerHTML = html;
+  } catch(e) {
+    div.innerHTML = `<div class="result-box flood"><div class="big">Error</div><div class="sub">${e.message}</div></div>`;
+  }
+}
+
+// ─── Init ───
+loadStatus();
+loadSequences();
+</script>
+</body>
+</html>
